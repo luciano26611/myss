@@ -179,32 +179,46 @@ def build_time_config(payload: dict[str, Any]) -> OrderedDict[str, dict[str, Any
     raw_times = payload.get("tiempos") or payload.get("config_tiempos") or {}
     config: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
-    for event_key in EVENT_FIELDS:
-        raw_config = raw_times.get(event_key) or raw_times.get(event_key.lower()) or {}
+    def normalize_entry(event_key: str, raw_config: dict[str, Any]) -> dict[str, Any]:
+        label = EVENT_FIELDS.get(event_key, event_key)
         time_type = empty_to_none(raw_config.get("tipo")) or "constante"
         if time_type not in {"constante", "uniforme", "lista"}:
-            raise PayloadError(f"Tipo invalido para {EVENT_FIELDS[event_key]}: {time_type}")
+            raise PayloadError(f"Tipo invalido para {label}: {time_type}")
 
         normalized: dict[str, Any] = {"tipo": time_type}
         if time_type == "constante":
             normalized["valor"] = parse_float(
-                raw_config.get("valor"), f"{EVENT_FIELDS[event_key]} valor"
+                raw_config.get("valor"), f"{label} valor"
             )
         elif time_type == "uniforme":
-            minimum = parse_float(raw_config.get("min"), f"{EVENT_FIELDS[event_key]} min")
-            maximum = parse_float(raw_config.get("max"), f"{EVENT_FIELDS[event_key]} max")
+            minimum = parse_float(raw_config.get("min"), f"{label} min")
+            maximum = parse_float(raw_config.get("max"), f"{label} max")
             if minimum is None or maximum is None:
                 raise PayloadError(
-                    f"En {EVENT_FIELDS[event_key]}, min y max son obligatorios para tipo uniforme."
+                    f"En {label}, min y max son obligatorios para tipo uniforme."
                 )
             if minimum is not None and maximum is not None and minimum > maximum:
-                raise PayloadError(f"En {EVENT_FIELDS[event_key]}, min no puede superar a max.")
+                raise PayloadError(f"En {label}, min no puede superar a max.")
             normalized["min"] = minimum
             normalized["max"] = maximum
         else:
-            normalized["lista"] = parse_list(raw_config.get("lista"), EVENT_FIELDS[event_key])
+            normalized["lista"] = parse_list(raw_config.get("lista"), label)
 
-        config[event_key] = normalized
+        return normalized
+
+    # Primero conserva el catalogo historico; luego agrega claves dinamicas que
+    # manda la UI para +1 PS, por ejemplo SERVICIO_PS1, SERVICIO_PS2, etc.
+    for event_key in EVENT_FIELDS:
+        raw_config = raw_times.get(event_key) or raw_times.get(event_key.lower()) or {}
+        config[event_key] = normalize_entry(event_key, raw_config)
+
+    for raw_key, raw_config in raw_times.items():
+        event_key = str(raw_key).upper()
+        if event_key in config:
+            continue
+        if not isinstance(raw_config, dict):
+            continue
+        config[event_key] = normalize_entry(event_key, raw_config)
 
     return config
 
@@ -218,6 +232,23 @@ def build_initial_vector(payload: dict[str, Any]) -> dict[str, Any]:
     y capacidad de espera.
     """
     raw_v0 = payload.get("v0") or {}
+    cantidad_recursos = parse_int(raw_v0.get("cantidad_recursos"), "cantidad_recursos", default=1)
+    if cantidad_recursos < 1:
+        raise PayloadError("'cantidad_recursos' debe ser mayor o igual a 1.")
+
+    topologia = (empty_to_none(raw_v0.get("topologia")) or "PARALELO_INDEPENDIENTE").upper()
+    topologias_validas = {
+        "PARALELO_INDEPENDIENTE",
+        "COLA_COMPARTIDA",
+        "SERIE",
+        "TANDEM",
+        "1",
+        "2",
+        "3",
+    }
+    if topologia not in topologias_validas:
+        raise PayloadError("La topologia debe ser PARALELO_INDEPENDIENTE, COLA_COMPARTIDA o SERIE.")
+
     ps = (empty_to_none(raw_v0.get("ps")) or "LIBRE").upper()
     if ps not in {"LIBRE", "OCUPADO", "DESCANSANDO"}:
         raise PayloadError("El estado inicial ps debe ser LIBRE, OCUPADO o DESCANSANDO.")
@@ -228,10 +259,17 @@ def build_initial_vector(payload: dict[str, Any]) -> dict[str, Any]:
         default=0.0,
     ) or 0.0
 
+    recursos = [f"PS{i}" for i in range(1, cantidad_recursos + 1)]
+    rutas_llegada = raw_v0.get("rutas_llegada") if isinstance(raw_v0.get("rutas_llegada"), dict) else {}
+
     return {
         "q": parse_int(raw_v0.get("q"), "q", default=0),
         "ps": ps,
         "espera_previa": espera_previa,
+        "cantidad_recursos": cantidad_recursos,
+        "recursos": recursos,
+        "topologia": topologia,
+        "rutas_llegada": rutas_llegada,
         "reloj_inicial": empty_to_none(raw_v0.get("hora_actual")) or 28800,
         "primera_llegada": empty_to_none(raw_v0.get("prox_llegada")),
         "primer_fin_servicio": empty_to_none(raw_v0.get("prox_fin_servicio")),

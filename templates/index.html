@@ -83,6 +83,12 @@
         grid-template-columns: minmax(0, 1fr);
       }
 
+      .route-grid {
+        display: grid;
+        gap: 0.75rem;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
       .result-table-wrap {
         border: 1px solid var(--line);
         border-radius: 8px;
@@ -125,6 +131,10 @@
         .dynamic-fields {
           grid-template-columns: 1fr;
         }
+
+        .route-grid {
+          grid-template-columns: 1fr;
+        }
       }
     </style>
   </head>
@@ -160,6 +170,26 @@
                     required
                   />
                   <span class="input-group-text">segundos</span>
+                </div>
+                <div class="mt-3">
+                  <label for="topologia" class="form-label">Topologia</label>
+                  <select id="topologia" class="form-select">
+                    <option value="PARALELO_INDEPENDIENTE">Paralelo independiente</option>
+                    <option value="COLA_COMPARTIDA">Paralelo con cola compartida</option>
+                    <option value="SERIE">Serie / Tandem</option>
+                  </select>
+                </div>
+                <div class="mt-3">
+                  <label for="cantidad-recursos" class="form-label">Cantidad de puestos de servicio</label>
+                  <input
+                    id="cantidad-recursos"
+                    class="form-control"
+                    type="number"
+                    min="1"
+                    max="12"
+                    step="1"
+                    value="1"
+                  />
                 </div>
               </div>
             </div>
@@ -214,6 +244,7 @@
                     <option value="DESCANSANDO">DESCANSANDO</option>
                   </select>
                 </div>
+                <div id="routing-config" class="mb-3"></div>
                 <div>
                   <label for="v0-llegadas-cola" class="form-label">Llegadas en cola inicial</label>
                   <textarea
@@ -299,7 +330,7 @@
     </main>
 
     <script>
-      const TIME_FIELDS = [
+      const BASE_TIME_FIELDS = [
         { key: "LLEGADA", label: "Llegada General", defaults: { tipo: "uniforme", min: "50", max: "70" } },
         { key: "LLEGADA_A", label: "Llegada A", defaults: { tipo: "constante", valor: "" } },
         { key: "LLEGADA_B", label: "Llegada B", defaults: { tipo: "constante", valor: "" } },
@@ -337,6 +368,32 @@
       const resultContainer = document.getElementById("result-container");
       const resultSummary = document.getElementById("result-summary");
       const submitButton = document.getElementById("submit-button");
+      const topologySelect = document.getElementById("topologia");
+      const resourceCountInput = document.getElementById("cantidad-recursos");
+      const routingConfig = document.getElementById("routing-config");
+
+      function getResourceCount() {
+        const parsed = Number.parseInt(resourceCountInput.value, 10);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+      }
+
+      function getResourceNames() {
+        return Array.from({ length: getResourceCount() }, (_, index) => `PS${index + 1}`);
+      }
+
+      function getTimeFields() {
+        const fields = [...BASE_TIME_FIELDS];
+        if (getResourceCount() > 1) {
+          getResourceNames().forEach((resourceName) => {
+            fields.push({
+              key: `SERVICIO_${resourceName}`,
+              label: `Servicio ${resourceName}`,
+              defaults: { tipo: "uniforme", min: "50", max: "70" },
+            });
+          });
+        }
+        return fields;
+      }
 
       function buildTimeRow(field) {
         const row = document.createElement("div");
@@ -411,22 +468,29 @@
       }
 
       function collectTimeConfig() {
-        return TIME_FIELDS.reduce((config, field) => {
-          const row = document.querySelector(`[data-event-key="${field.key}"]`);
+        return Array.from(document.querySelectorAll("[data-event-key]")).reduce((config, row) => {
+          const key = row.dataset.eventKey;
           const tipo = row.querySelector(".js-time-type").value;
           const entry = { tipo };
 
           if (tipo === "uniforme") {
-            entry.min = valueOrNull(row.querySelector(`#${field.key}-min`).value);
-            entry.max = valueOrNull(row.querySelector(`#${field.key}-max`).value);
+            entry.min = valueOrNull(row.querySelector(`#${key}-min`).value);
+            entry.max = valueOrNull(row.querySelector(`#${key}-max`).value);
           } else if (tipo === "lista") {
-            entry.lista = valueOrNull(row.querySelector(`#${field.key}-lista`).value);
+            entry.lista = valueOrNull(row.querySelector(`#${key}-lista`).value);
           } else {
-            entry.valor = valueOrNull(row.querySelector(`#${field.key}-valor`).value);
+            entry.valor = valueOrNull(row.querySelector(`#${key}-valor`).value);
           }
 
-          config[field.key] = entry;
+          config[key] = entry;
           return config;
+        }, {});
+      }
+
+      function collectRoutingConfig() {
+        return Array.from(routingConfig.querySelectorAll("[data-route-event]")).reduce((routes, select) => {
+          routes[select.dataset.routeEvent] = select.value;
+          return routes;
         }, {});
       }
 
@@ -438,6 +502,9 @@
           v0: {
             q: valueOrNull(document.getElementById("v0-q").value),
             espera_previa: esperaPrevia,
+            topologia: topologySelect.value,
+            cantidad_recursos: String(getResourceCount()),
+            rutas_llegada: collectRoutingConfig(),
             capacidad_cola: valueOrNull(document.getElementById("v0-capacidad-cola").value),
             ps: document.getElementById("v0-ps").value,
             hora_actual: valueOrNull(document.getElementById("v0-hora-actual").value),
@@ -549,6 +616,45 @@
         submitButton.textContent = isLoading ? "Ejecutando..." : "Ejecutar simulacion";
       }
 
+      function renderTimeConfig() {
+        container.innerHTML = "";
+        getTimeFields().forEach((field) => container.appendChild(buildTimeRow(field)));
+      }
+
+      function renderRoutingConfig() {
+        if (topologySelect.value !== "PARALELO_INDEPENDIENTE" || getResourceCount() <= 1) {
+          routingConfig.innerHTML = "";
+          return;
+        }
+
+        const options = getResourceNames()
+          .map((resourceName) => `<option value="${resourceName}">${resourceName}</option>`)
+          .join("");
+
+        routingConfig.innerHTML = `
+          <div class="section-label mb-2">Ruteo de llegadas</div>
+          <div class="route-grid">
+            <div>
+              <label class="form-label" for="route-LLEGADA">Llegada General</label>
+              <select id="route-LLEGADA" class="form-select" data-route-event="LLEGADA">${options}</select>
+            </div>
+            <div>
+              <label class="form-label" for="route-LLEGADA_A">Llegada A</label>
+              <select id="route-LLEGADA_A" class="form-select" data-route-event="LLEGADA_A">${options}</select>
+            </div>
+            <div>
+              <label class="form-label" for="route-LLEGADA_B">Llegada B</label>
+              <select id="route-LLEGADA_B" class="form-select" data-route-event="LLEGADA_B">${options}</select>
+            </div>
+          </div>
+        `;
+      }
+
+      function refreshNetworkControls() {
+        renderTimeConfig();
+        renderRoutingConfig();
+      }
+
       async function runSimulation(event) {
         event.preventDefault();
         setLoading(true);
@@ -579,13 +685,15 @@
 
       function resetForm() {
         form.reset();
-        container.innerHTML = "";
-        TIME_FIELDS.forEach((field) => container.appendChild(buildTimeRow(field)));
+        refreshNetworkControls();
         resultSummary.textContent = "";
         resultContainer.innerHTML = '<div class="text-secondary">Ejecuta una simulacion para ver la tabla.</div>';
       }
 
-      TIME_FIELDS.forEach((field) => container.appendChild(buildTimeRow(field)));
+      refreshNetworkControls();
+      topologySelect.addEventListener("change", refreshNetworkControls);
+      resourceCountInput.addEventListener("change", refreshNetworkControls);
+      resourceCountInput.addEventListener("input", renderRoutingConfig);
       form.addEventListener("submit", runSimulation);
       document.getElementById("reset-button").addEventListener("click", resetForm);
     </script>
